@@ -12,6 +12,18 @@ OUT=~/AppDevelopment/kite/out
 WIN="$OUT/Takeoff-Windows.zip"
 SIG="$OUT/Takeoff-Windows.zip.sig"
 DMG=$(ls -t "$OUT"/Takeoff-*.dmg | head -1)
+# THE MAC INSTALLER (1 Dec 2026, Sam: "why doesnt the takeoff install look like this"): the step-by-step
+# macOS Installer, kite's mac/mac-pkg.sh, signed + notarised by mac/public-release.sh. When one is in out/
+# it is the page's Mac button; the disk image stays as the smaller link under it. Only one Gatekeeper takes
+# as it is: Developer ID Installer signature, Apple's ticket stapled, no older than the disk image.
+PKG=$(ls -t "$OUT"/Takeoff-*.pkg 2>/dev/null | grep -v -e '-IT\.pkg$' -e unsigned | head -1 || true)
+if [ -n "$PKG" ]; then
+  if [ "$PKG" -ot "$DMG" ]; then echo "note: $(basename "$PKG") is older than $(basename "$DMG"): not published" >&2; PKG=""
+  elif ! pkgutil --check-signature "$PKG" 2>/dev/null | grep -q "Developer ID Installer"; then echo "$PKG is not signed with a Developer ID Installer certificate; nothing published" >&2; exit 1
+  elif ! spctl -a -t install "$PKG" 2>/dev/null; then echo "Gatekeeper refuses $PKG; nothing published" >&2; exit 1
+  elif ! xcrun stapler validate "$PKG" >/dev/null 2>&1; then echo "$PKG has no ticket stapled; nothing published" >&2; exit 1
+  fi
+fi
 [ -f "$WIN" ] && [ -f "$DMG" ] || { echo "missing installer in $OUT" >&2; exit 1; }
 # THE PAGE'S INSTALLER CHECKS OUR KEY (16 Nov 2026, audit risk #3). Install-Takeoff.cmd installs only a zip whose
 # Takeoff-Windows.zip.sig holds a P-256 signature (ECDSA over SHA-256 of the zip's bytes, r||s, hex) by a key
@@ -62,11 +74,14 @@ echo "Windows zip signature checked: $verdict"
 cp "$DMG" out/Takeoff.dmg
 cp "$WIN" out/Kite-Windows.zip
 cp "$DMG" out/Kite.dmg
+MACFILES=(out/Takeoff.dmg out/Kite.dmg)
+rm -f out/Takeoff.pkg
+if [ -n "$PKG" ]; then cp "$PKG" out/Takeoff.pkg; MACFILES+=(out/Takeoff.pkg); fi
 TAG=$(date +%Y-%m-%d-%H%M)
 GH() { ~/AppDevelopment/bin/gh-as samhaiman-boreingmedia "$@"; }
 GH release create "$TAG" -R Boreing-Media/kite-download --latest \
-  --title "Takeoff $TAG" --notes "Windows: $(basename "$WIN") ($(date -r "$WIN" '+%d %b %H:%M')). Mac: $(basename "$DMG")." \
-  out/Takeoff-Windows.zip out/Takeoff-Windows.zip.sig out/Takeoff.dmg out/Kite-Windows.zip out/Kite.dmg
+  --title "Takeoff $TAG" --notes "Windows: $(basename "$WIN") ($(date -r "$WIN" '+%d %b %H:%M')). Mac: $(basename "${PKG:-$DMG}")." \
+  out/Takeoff-Windows.zip out/Takeoff-Windows.zip.sig out/Kite-Windows.zip "${MACFILES[@]}"
 # Install-Takeoff.cmd (the page's one-file install since 13 Nov 2026) needs no pin: it asks GitHub's API for the
 # newest release, GitHub's own SHA-256 of the zip and Takeoff-Windows.zip.sig, and checks the signature against the
 # key written in it (checked above before upload). win.txt (the old irm|iex one-liner, no longer on the page because
@@ -76,14 +91,45 @@ GH release create "$TAG" -R Boreing-Media/kite-download --latest \
 # asset must equal the local file's, or nothing is pinned.
 WSHA=$(shasum -a 256 out/Takeoff-Windows.zip | cut -d' ' -f1)
 MSHA=$(shasum -a 256 out/Takeoff.dmg | cut -d' ' -f1)
+PSHA=""; [ -n "$PKG" ] && PSHA=$(shasum -a 256 out/Takeoff.pkg | cut -d' ' -f1)
 SSHA=$(shasum -a 256 out/Takeoff-Windows.zip.sig | cut -d' ' -f1)
-for pair in "Takeoff-Windows.zip:$WSHA" "Takeoff.dmg:$MSHA" "Takeoff-Windows.zip.sig:$SSHA"; do
+PAIRS=("Takeoff-Windows.zip:$WSHA" "Takeoff.dmg:$MSHA" "Takeoff-Windows.zip.sig:$SSHA")
+[ -n "$PSHA" ] && PAIRS+=("Takeoff.pkg:$PSHA")
+for pair in "${PAIRS[@]}"; do
   name=${pair%%:*}; want=${pair#*:}
   got=$(GH release view "$TAG" -R Boreing-Media/kite-download --json assets -q ".assets[]|select(.name==\"$name\")|.digest")
   [ "$got" = "sha256:$want" ] || { echo "uploaded $name digest ($got) differs from the local file ($want); win.txt NOT pinned" >&2; exit 1; }
 done
 sed -i '' -e "s/^\$tag  = '.*'/\$tag  = '$TAG'/" -e "s/^\$sha  = '.*'/\$sha  = '$WSHA'/" win.txt
-sed -i '' -e "s#releases/download/[^/]*/Takeoff.dmg#releases/download/$TAG/Takeoff.dmg#" -e "s#<code id=\"macsha\">[0-9a-f]*</code>#<code id=\"macsha\">$MSHA</code>#" -e "s#<code id=\"winsha\">[0-9a-f]*</code>#<code id=\"winsha\">$WSHA</code>#" index.html
-grep -q "^\$sha  = '$WSHA'" win.txt && grep -q "$MSHA" index.html && grep -q "$WSHA" index.html || { echo "pinning failed; check win.txt/index.html" >&2; exit 1; }
+sed -i '' -e "s#<code id=\"winsha\">[0-9a-f]*</code>#<code id=\"winsha\">$WSHA</code>#" index.html
+# The Mac card, between <!-- mac --> and <!-- /mac -->: the installer when there is one, else the disk image.
+python3 -I - index.html "$TAG" "$MSHA" "$PSHA" <<'MACCARD' || { echo "the page's Mac card was not rewritten" >&2; exit 1; }
+import sys
+page, tag, dsha, psha = sys.argv[1:5]
+base = f"https://github.com/Boreing-Media/kite-download/releases/download/{tag}"
+if psha:
+    card = f"""<!-- mac -->
+    <a class="btn" id="maclink" href="{base}/Takeoff.pkg">Download for Mac</a>
+    <p class="sha">SHA-256: <code id="macsha">{psha}</code></p>
+    <ol>
+      <li>Open the file and click <b>Continue</b> until it says the installation was successful.</li>
+      <li>Takeoff opens by itself.</li>
+    </ol>
+    <p class="sha">Or the <a id="macdmg" href="{base}/Takeoff.dmg">disk image</a> to drag to Applications yourself. SHA-256: <code id="dmgsha">{dsha}</code></p>
+    <!-- /mac -->"""
+else:
+    card = f"""<!-- mac -->
+    <a class="btn" id="maclink" href="{base}/Takeoff.dmg">Download for Mac</a>
+    <p class="sha">SHA-256: <code id="macsha">{dsha}</code></p>
+    <ol>
+      <li>Open the file and drag Takeoff to Applications.</li>
+      <li>Open Takeoff.</li>
+    </ol>
+    <!-- /mac -->"""
+s = open(page).read()
+a = s.index("<!-- mac -->"); b = s.index("<!-- /mac -->") + len("<!-- /mac -->")
+open(page, "w").write(s[:a] + card + s[b:])
+MACCARD
+grep -q "^\$sha  = '$WSHA'" win.txt && grep -q "${PSHA:-$MSHA}" index.html && grep -q "$WSHA" index.html || { echo "pinning failed; check win.txt/index.html" >&2; exit 1; }
 git add win.txt index.html && git commit -q -m "Pin Takeoff $TAG (SHA-256 checked)" && git pull -q --rebase && git push -q
 echo "Live: https://boreing-media.github.io/kite-download/"
