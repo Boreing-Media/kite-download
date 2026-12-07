@@ -5,8 +5,8 @@
 $ErrorActionPreference = 'Stop'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}
 # Pinned by ./release (13 Nov 2026): this exact release and its SHA-256. A zip that differs is refused, never run.
-$tag  = '2026-12-04-1059'
-$sha  = 'c01c9a357fb86509510d0d4195aee8091b18a2b14cb86c80bd9f9a28f108cd6b'
+$tag  = '2026-12-07-1303'
+$sha  = '59a474a1302b18f9281b1368e50e1b2a5624c2151b8f6fb0e4ad47c6d88e4a66'
 $url  = "https://github.com/Boreing-Media/kite-download/releases/download/$tag/Takeoff-Windows.zip"
 $root = Join-Path $env:LOCALAPPDATA 'Kite\download'
 $zip  = Join-Path $root 'Kite-Windows.zip'
